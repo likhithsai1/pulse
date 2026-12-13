@@ -51,8 +51,9 @@ function Row({ e, title, detail, time, onOpen }: { e: LoggedEntry; title: string
   return (
     <button type="button" onClick={onOpen} className={ROW} aria-label={`${title}${detail ? `, ${detail}` : ""}, ${time}, ${e.app}`}>
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-[15px] leading-[22px]">{title}</span>
-        <span className={cn(CAPTION, "truncate")}>{detail ? `${detail} · ${e.app}` : e.app}</span>
+        {/* Wraps rather than truncates: a meal's name and macros from the Fitbit app can be long. */}
+        <span className="text-[15px] leading-[22px] break-words">{title}</span>
+        <span className={cn(CAPTION, "break-words")}>{detail ? `${detail} · ${e.app}` : e.app}</span>
       </span>
       <span className={TIME}>{time}</span>
       <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.75} />

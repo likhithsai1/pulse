@@ -46,7 +46,7 @@ describe("getTrends", () => {
 
   it("every seeded metric yields finite values on the demo, the unseeded logs are no_data, and unknown keys fall back to Recovery", async () => {
     const ctx = ctxFor(db);
-    const unseeded = ["water", "calories_in", "protein", "carbs", "fat", "glucose", "core_temp", "swim_strokes"];
+    const unseeded = ["glucose", "core_temp", "swim_strokes"];
     for (const m of TREND_METRICS) {
       const points = (await getTrends(m.key, ctx)).points;
       if (unseeded.includes(m.key)) expect(points, m.key).toMatchObject({ value: null, reason: "no_data" });

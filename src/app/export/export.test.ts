@@ -59,7 +59,9 @@ describe("/export/daily and /export/journal", () => {
     const head = lines[0].split(",");
     const seededDay = lines.find((l) => l.startsWith("2026-10-01,"))!.split(",");
     expect(seededDay[head.indexOf("distance_km")]).toMatch(/^\d+\.\d{1,2}$/);
-    expect(seededDay[head.indexOf("water_ml")]).toBe("");
+    // The demo logs water every day; glucose never.
+    expect(seededDay[head.indexOf("water_ml")]).toMatch(/^\d+$/);
+    expect(seededDay[head.indexOf("glucose_mg_dl")]).toBe("");
     expect(lines.length).toBeGreaterThanOrEqual(181);
     expect(lines[1]).toMatch(/^\d{4}-\d{2}-\d{2},/);
     noSecrets(text);

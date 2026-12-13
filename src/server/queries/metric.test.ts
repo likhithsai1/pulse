@@ -152,6 +152,8 @@ describe("getMetricDetail", () => {
 
   it("nutrition: the day's logged entries, eaten vs burned and the protein reference", async () => {
     const c = await copyDb(db);
+    // Only this test's entry: the demo's own meals would join the list.
+    await c.delete(loggedEntries);
     const ts = localMidnight(PAST, TZ) + 13 * 3600;
     await c.insert(loggedEntries).values({ userId: USER, id: "e1", type: "nutrition-log", ts, day: PAST, data: { meal: "lunch", kcal: 650, proteinG: 30 }, createdAt: ts });
     await putValue(c, PAST, "calories_in", 2000);

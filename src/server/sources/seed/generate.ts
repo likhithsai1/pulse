@@ -13,6 +13,7 @@ import { hash, mulberry32 } from "@/core/algorithms/journalImpact";
 import { and, eq, getTableColumns, inArray, min, sql } from "drizzle-orm";
 import { hashPassword } from "better-auth/crypto";
 import type { ExtraKey } from "@/lib/extraMetrics";
+import type { LogData, Meal, Mood, Symptom } from "@/lib/log";
 import { DEMO_EMAIL, DEMO_PASSWORD } from "../../demo";
 import { type Db, getDb } from "../../db";
 import {
@@ -22,6 +23,7 @@ import {
   exercises,
   intradayDirty,
   journalEntries,
+  loggedEntries,
   sleepSegments,
   sleepSessions,
   syncState,
@@ -281,6 +283,106 @@ function nap(ctx: Ctx, i: number) {
   return { start, end: start + minutes * 60, asleepMin: minutes - awakeMin, awakeMin };
 }
 
+/** What the demo person eats, per meal: name, kcal, then grams of protein, carbs and fat. */
+const MENU: Record<Meal, [string, number, number, number, number][]> = {
+  BREAKFAST: [
+    ["Oats with banana", 420, 14, 70, 9],
+    ["Masala omelette and toast", 450, 26, 32, 22],
+    ["Greek yoghurt and berries", 330, 22, 38, 8],
+  ],
+  LUNCH: [
+    ["Dal, rice and salad", 640, 22, 105, 12],
+    ["Chicken wrap", 590, 38, 58, 20],
+    ["Paneer bowl", 680, 30, 66, 30],
+  ],
+  DINNER: [
+    ["Grilled fish and vegetables", 560, 42, 30, 24],
+    ["Rajma chawal", 620, 21, 104, 11],
+    ["Pasta with chicken", 720, 40, 86, 20],
+  ],
+  SNACK: [
+    ["Apple and peanut butter", 260, 7, 28, 14],
+    ["Protein shake", 180, 25, 8, 4],
+    ["Mixed nuts", 210, 6, 8, 18],
+  ],
+};
+const GOOD_MOODS: Mood[] = ["HAPPY", "CALM", "ENERGIZED", "CONTENT", "GRATEFUL"];
+
+type DiaryType = "hydration-log" | "nutrition-log" | "moods" | "symptoms";
+type DiaryRow = { [T in DiaryType]: { id: string; type: T; ts: number; data: LogData[T] } }[DiaryType];
+
+/**
+ * What the demo person logs in the Fitbit app on day i, as the sync brings it home: water through the day, meals,
+ * a midday mood, and symptoms while ill. Its own stream, so these draws move nothing else.
+ */
+function diary(ctx: Ctx, i: number, wake: number): DiaryRow[] {
+  const day = dayOf(ctx, i);
+  const r = rng(i, "diary");
+  const sev = illnessSeverity(i);
+  const rows: DiaryRow[] = [];
+  const pick = <T>(xs: readonly T[]) => xs[Math.floor(r.u(0, xs.length))];
+
+  const drinks = 5 + Math.floor(r.u(0, 4));
+  for (let k = 0; k < drinks; k++) {
+    const ts = wake + Math.round((0.3 + (k * 14) / drinks + r.u(0, 0.6)) * 60) * 60;
+    rows.push({ id: `seed-water-${day}-${k}`, type: "hydration-log", ts, data: { ml: pick([250, 300, 350, 500]) } });
+  }
+
+  // Every meal, every day: the demo fills each of the Journal's meal rows.
+  const meals: [Meal, number][] = [
+    ["BREAKFAST", (wake - localMidnight(day, ctx.timeZone)) / 3600 + r.u(0.6, 1.1)],
+    ["LUNCH", r.u(12.8, 13.6)],
+    ["SNACK", r.u(16.5, 17.5)],
+    ["DINNER", r.u(19.8, 20.8)],
+  ];
+  // Ill days: smaller portions.
+  const portion = sev >= 0.5 ? 0.7 : 1;
+  for (const [meal, hour] of meals) {
+    const [name, kcal, protein, carbs, fat] = pick(MENU[meal]);
+    const f = portion * r.u(0.9, 1.1);
+    rows.push({
+      id: `seed-food-${day}-${meal}`,
+      type: "nutrition-log",
+      ts: at(ctx, i, hour),
+      data: { name, meal, kcal: Math.round(kcal * f), protein: round(protein * f, 1), carbs: round(carbs * f, 1), fat: round(fat * f, 1) },
+    });
+  }
+
+  const moodAt = at(ctx, i, r.u(11.5, 14.5));
+  if (sev > 0) rows.push({ id: `seed-mood-${day}`, type: "moods", ts: moodAt, data: { moods: ["FATIGUED"], valence: "UNPLEASANT" } });
+  else if (isShortSleep(i)) rows.push({ id: `seed-mood-${day}`, type: "moods", ts: moodAt, data: { moods: ["FATIGUED", "STRESSED"], valence: "BASELINE" } });
+  else {
+    const first = pick(GOOD_MOODS);
+    const second = pick(GOOD_MOODS);
+    rows.push({ id: `seed-mood-${day}`, type: "moods", ts: moodAt, data: { moods: first === second ? [first] : [first, second], valence: "PLEASANT" } });
+  }
+
+  if (sev > 0) {
+    const symptoms: Symptom[] = sev >= 0.5 ? ["FEVER", "FATIGUE", "COUGH", "HEADACHE"] : ["FATIGUE", "COUGH"];
+    rows.push({ id: `seed-symptoms-${day}`, type: "symptoms", ts: at(ctx, i, r.u(9, 10)), data: { symptoms } });
+  }
+  return rows;
+}
+
+/** The Fitbit app's daily nutrition roll-ups from the day's logs as of `now`; none before the first log. */
+function diaryTotalsAt(g: Day, now: number): [ExtraKey, number][] {
+  const done = g.diary.filter((e) => e.ts <= now);
+  const water = done.flatMap((e) => (e.type === "hydration-log" ? [e.data.ml] : []));
+  const food = done.flatMap((e) => (e.type === "nutrition-log" ? [e.data] : []));
+  const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+  return [
+    ...(water.length ? [["water", sum(water)] as [ExtraKey, number]] : []),
+    ...(food.length
+      ? ([
+          ["calories_in", sum(food.map((f) => f.kcal))],
+          ["protein", round(sum(food.map((f) => f.protein ?? 0)), 1)],
+          ["carbs", round(sum(food.map((f) => f.carbs ?? 0)), 1)],
+          ["fat", round(sum(food.map((f) => f.fat ?? 0)), 1)],
+        ] as [ExtraKey, number][])
+      : []),
+  ];
+}
+
 /** Share of heart-rate reserve k minutes into a workout. */
 function workoutIntensity(w: Workout, k: number) {
   let a = w.intensity + 0.04 * (k / w.minutes); // cardiac drift
@@ -497,6 +599,8 @@ export function generateDay(ctx: Ctx, i: number) {
       at: weighAt,
       values: { weightKg: round(78.6 - 1.6 * progress(i) + 0.25 * r.g(), 1), bodyFatPct: round(21.5 - 1.6 * progress(i) + 0.3 * r.g(), 1) },
     },
+    /** Water, meals, mood and symptoms the person logs in the Fitbit app (diary). */
+    diary: diary(ctx, i, lastNight?.wake ?? at(ctx, i, 7.5)),
     /** Written once the day is over; null on a missed check-in. */
     journal: r.chance(MISSED_CHECK_IN_ODDS) ? null : b.tags,
   };
@@ -637,7 +741,7 @@ async function writeDays(db: Db, userId: number, gs: Day[], now: number, synced:
     (await db.insert(sleepSegments).values(rows).onConflictDoNothing().returning({ id: sleepSegments.sessionId })).length);
   n += await inChunks(gs.flatMap((g) => g.exercises.filter((e) => e.endTs <= now).map((e) => ({ userId, ...e }))), async (rows) =>
     (await db.insert(exercises).values(rows).onConflictDoNothing().returning({ id: exercises.id })).length);
-  n += await inChunks(gs.flatMap((g) => extrasAt(g, now).map(([key, value]) => ({ userId, day: g.day, key, value }))), async (rows) =>
+  n += await inChunks(gs.flatMap((g) => [...extrasAt(g, now), ...diaryTotalsAt(g, now)].map(([key, value]) => ({ userId, day: g.day, key, value }))), async (rows) =>
     (
       await db
         .insert(dailyValues)
@@ -657,6 +761,16 @@ async function writeDays(db: Db, userId: number, gs: Day[], now: number, synced:
         .onConflictDoUpdate({ target: [dailyMetrics.userId, dailyMetrics.day], set: excludedMetrics, setWhere: metricsDiffer })
         .returning({ day: dailyMetrics.day })
     ).length);
+
+  // Logged in another app and synced: kept as Google sends it, so the Journal lists each drink, meal and mood.
+  n += await inChunks(
+    gs.flatMap((g) =>
+      g.diary
+        .filter((e) => e.ts <= now)
+        .map((e) => ({ userId, id: e.id, type: e.type, ts: e.ts, day: g.day, data: e.data, source: "google", app: "FITBIT", createdAt: e.ts })),
+    ),
+    async (rows) => (await db.insert(loggedEntries).values(rows).onConflictDoNothing().returning({ id: loggedEntries.id })).length,
+  );
 
   // Never touch a day the user already checked in for.
   const over = gs.filter((g) => g.journal && now >= g.end);

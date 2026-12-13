@@ -256,16 +256,45 @@ describe("plausibility", () => {
     }
   });
 
+  it("diary: water, four meals and a mood every past day, matching roll-ups, symptoms only while ill", async () => {
+    const logs = await rows<{ day: string; type: string; n: number; ml: number; kcal: number; source: string }>(
+      db,
+      `select day::text, type, count(*)::int n, coalesce(sum((data->>'ml')::numeric), 0)::int ml,
+         coalesce(sum((data->>'kcal')::numeric), 0)::int kcal, min(source) source from logged_entries group by 1, 2`,
+    );
+    const of = (day: string, type: string) => logs.find((l) => l.day === day && l.type === type);
+    const totals = new Map<string, Record<string, number>>();
+    for (const r of await rows<{ day: string; key: string; value: number }>(db, "select day, key, value from daily_values where key in ('water', 'calories_in')"))
+      totals.set(r.day, { ...totals.get(r.day), [r.key]: Number(r.value) });
+    expect(new Set(logs.map((l) => l.source))).toEqual(new Set(["google"]));
+    let moods = 0;
+    for (let i = 0; i < TODAY_I; i++) {
+      const day = dayAt(i);
+      const water = of(day, "hydration-log")!;
+      expect(water.ml, day).toBeGreaterThanOrEqual(1250);
+      expect(water.ml, day).toBeLessThanOrEqual(4000);
+      expect(totals.get(day)?.water, day).toBe(water.ml);
+      expect(totals.get(day)?.calories_in, day).toBe(of(day, "nutrition-log")!.kcal);
+      if (of(day, "moods")) moods++;
+      expect(of(day, "nutrition-log")!.n, day).toBe(4);
+      const ill = i >= SCENARIO.illness.start && i <= SCENARIO.illness.end;
+      expect(Boolean(of(day, "symptoms")), day).toBe(ill);
+    }
+    expect(moods).toBe(TODAY_I);
+  });
+
   it("full worn days have 1k–30k steps (sick days are the low end)", () => {
     const full = [...metrics.entries()].filter(([i]) => i < TODAY_I && i !== 155 && i !== 156 && i !== 157);
     expect(full.filter(([, m]) => m.steps! < 1000 || m.steps! > 30_000).map(([i, m]) => [i, m.steps])).toEqual([]);
   });
 
-  it("daily extras: activity roll-ups every worn day in Fitbit-like ranges, no nutrition, none on the band-off day", async () => {
+  it("daily extras: activity roll-ups every worn day in Fitbit-like ranges, none on the band-off day", async () => {
     const extras = new Map<string, Record<string, number>>();
     for (const r of await rows<{ day: string; key: string; value: number }>(db, "select day, key, value from daily_values")) extras.set(r.day, { ...extras.get(r.day), [r.key]: r.value });
-    expect(extras.has(dayAt(156))).toBe(false);
-    expect(await value(db, "select count(*) from daily_values where key in ('water', 'calories_in', 'protein', 'glucose', 'core_temp')")).toBe(0);
+    // The band is off all day, so no activity roll-ups; what the person logs in the phone app still arrives.
+    const nutrition = ["water", "calories_in", "protein", "carbs", "fat"];
+    expect(Object.keys(extras.get(dayAt(156)) ?? {}).filter((k) => !nutrition.includes(k))).toEqual([]);
+    expect(await value(db, "select count(*) from daily_values where key in ('glucose', 'core_temp')")).toBe(0);
     for (const [i, m] of metrics) {
       const x = extras.get(dayAt(i))!;
       if (i === TODAY_I || (i >= 155 && i <= 157)) continue;
