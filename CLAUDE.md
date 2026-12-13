@@ -7,7 +7,7 @@ Read AGENTS.md for the codebase. The rules below are for this fork and override 
 1. **Branch.** Work on a `claude/<topic>` branch and never commit straight to `main`.
 2. **Check.** Run `pnpm typecheck && pnpm lint && pnpm test`. After UI changes, also run `pnpm e2e`, or the relevant projects of it.
 3. **Commit** as `likhithsai1 <likhithsai1@users.noreply.github.com>`, with a conventional commit message. Keep `LICENSE` and `NOTICE` unchanged; the original work is by Aditya Jindal.
-4. **Preview.** Run `pnpm preview`, then republish `.preview/out` to the "Pulse preview" artifact (see `scripts/preview/README.md`). The preview must always match the branch's app, including its design and animations.
+4. **Preview.** Run `pnpm preview`, then republish `.preview/out` to the "Pulse preview" artifact (see `scripts/preview/README.md`). The preview must always match the branch's app, including its design and animations. It uses generated sample data only, never a real account. Every screen must be filled: the run must end with "0 screens with empty states". If a change adds a screen or metric, extend the demo generator (`src/server/sources/seed/`) so it has data.
 5. **Push the branch** to `origin` without asking. This is standing permission for `claude/*` branches only.
 6. **Merge to `main` only when the owner says so.** Never merge or push to `main` on your own.
 

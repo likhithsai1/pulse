@@ -29,6 +29,20 @@ const BATCH = 256; // files per artifact publish call
 const PG = process.env.E2E_PG_ADMIN_URL ?? "postgres://pulse:pulse@localhost:5432/postgres";
 const e2eUrl = (db) => Object.assign(new URL(PG), { pathname: `/${db}` }).toString();
 
+// The demo person lives in Asia/Kolkata (DEMO_PROFILE in src/server/sources/seed/generate.ts). Captures are taken
+// as if it were the latest DEMO_HOUR there: last night's sleep, the day's workouts, meals and mood are all in, so a
+// run at any real time of day fills every screen the same way.
+const DEMO_TZ = "Asia/Kolkata";
+const DEMO_HOUR = 21.5;
+const DEMO_EMAIL = "demo@pulse.local"; // src/server/demo.ts
+function clockOffsetMs(now = Date.now()) {
+  const [h, m] = new Intl.DateTimeFormat("en-GB", { timeZone: DEMO_TZ, hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    .format(now)
+    .split(":")
+    .map(Number);
+  return -(((h * 60 + m - Math.round(DEMO_HOUR * 60) + 1440) % 1440) * 60_000);
+}
+
 const env = {
   ...process.env,
   NEXT_TELEMETRY_DISABLED: "1",
@@ -71,6 +85,13 @@ async function capture() {
   await page.goto("/login");
   await page.getByRole("button", { name: "Continue with demo data" }).click();
   await page.waitForURL(/\/$/, { timeout: 120_000 });
+  // Sample data only: the session must be the generated demo account.
+  const who = await (await ctx.request.get("/api/auth/get-session")).json();
+  if (who?.user?.email !== DEMO_EMAIL) throw new Error(`signed in as ${who?.user?.email ?? "nobody"}, not the demo account`);
+  // Signing in starts generating the demo's 180 days in the background. "Sync now" answers when that has landed, so
+  // no screen is captured half-filled.
+  const sync = await ctx.request.post("/sync", { timeout: 600_000 });
+  if (!sync.ok() || !(await sync.json()).ok) throw new Error(`the demo data did not finish syncing (${sync.status()})`);
 
   const familyOf = (p) => Object.keys(FAMILY).find((f) => p.startsWith(`/${f}/`));
   const queue = ["/"];
@@ -99,6 +120,26 @@ async function capture() {
   }
   await browser.close();
   return pages;
+}
+
+// Text the app shows when a metric has no value (src/lib/reasons.ts) or a list is empty.
+const EMPTY = /Waiting for last night|Waiting for sleep|No data|Not worn|Not enough (heart-rate )?data|No HRV last night|Calibrating|No activities|No readings|No entries|Nothing logged/g;
+// Pages that explain those states in prose rather than show one.
+const EXPLAINS = /^\/more\/how-it-works\//;
+
+/** Screens that still show empty states, with what they show, from the text a visitor sees. */
+function audit(pages) {
+  const found = [];
+  for (const [route, f] of Object.entries(pages)) {
+    if (EXPLAINS.test(route)) continue;
+    const html = fs.readFileSync(path.join(OUT, f), "utf8").split("<script>(self.__next_f")[0];
+    const text = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, "").replace(/<[^>]+>/g, "|");
+    const hits = {};
+    for (const m of text.matchAll(EMPTY)) hits[m[0]] = (hits[m[0]] ?? 0) + 1;
+    if (Object.keys(hits).length) found.push({ route, hits });
+  }
+  fs.writeFileSync(path.join(ROOT, ".preview/empty.json"), JSON.stringify(found, null, 1));
+  return found;
 }
 
 function postProcess(pages) {
@@ -153,13 +194,18 @@ if (!skipBuild) run("pnpm", ["exec", "next", "build"]);
 run("node", ["e2e/db.mjs", "reset", DB]);
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT, { recursive: true });
+// The server alone runs on the demo clock; the build does not need it.
+const serverEnv = { ...env, PREVIEW_CLOCK_OFFSET_MS: String(clockOffsetMs()), NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import ${path.join(import.meta.dirname, "clock.mjs")}`.trim() };
 // Its own process group, so stopping it also stops the Next server under pnpm.
-const server = spawn("pnpm", ["exec", "next", "start", "-p", String(PORT)], { cwd: ROOT, env, detached: true, stdio: ["ignore", "ignore", "inherit"] });
+const server = spawn("pnpm", ["exec", "next", "start", "-p", String(PORT)], { cwd: ROOT, env: serverEnv, detached: true, stdio: ["ignore", "ignore", "inherit"] });
 try {
   await waitFor(`${BASE}/healthz`, server);
   const pages = await capture();
+  const empty = audit(pages);
   postProcess(pages);
   const { files, batches: n } = batches();
+  for (const { route, hits } of empty) console.log(`  empty states on ${route}: ${Object.entries(hits).map(([k, n]) => `${k} ×${n}`).join(", ")}`);
+  console.log(`preview: ${empty.length} screens with empty states (.preview/empty.json)`);
   console.log(`preview: ${Object.keys(pages).length} screens, ${files} files in .preview/out (${n} publish batch${n > 1 ? "es" : ""} in .preview/batches.json)`);
 } finally {
   try {
