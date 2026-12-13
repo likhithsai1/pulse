@@ -7,6 +7,8 @@ const BUILD_ID = process.env.GIT_SHA || Date.now().toString(36);
 const nextConfig: NextConfig = {
   env: { NEXT_PUBLIC_BUILD_ID: BUILD_ID },
   output: "standalone",
+  // Only for scripts/preview: a marker host for asset URLs, rewritten to relative paths after capture.
+  assetPrefix: process.env.PREVIEW_ASSET_PREFIX || undefined,
   // Client cache for visited pages (Next 16 keeps dynamic pages for 0 s by default, so every tab switch re-rendered
   // on the server behind a skeleton). A sync's router.refresh() clears it, so data is never older than the last sync.
   experimental: {
